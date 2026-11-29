@@ -1,28 +1,39 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { useLayoutEffect, useRef } from "react";
 import type { DivIcon } from "leaflet";
-import type { CommunityReport } from "@/frontend/types";
+import type { CommunityReportStack, CommunityReport } from "@/frontend/types";
 import ReportMarkers from "./ReportMarkers";
 const mocks = vi.hoisted(() => ({ flyToBounds: vi.fn() }));
 vi.mock("react-leaflet", () => ({
   useMapEvents: () => ({ getZoom: () => 6, flyToBounds: mocks.flyToBounds }),
 }));
 vi.mock("./PriorityMarker", () => ({
-  default: ({
+  default: function MockMarker({
     icon,
     title,
     eventHandlers,
   }: {
     icon: DivIcon;
     title: string;
-    eventHandlers: { click: () => void };
-  }) => (
-    <button
-      title={title}
-      onClick={eventHandlers.click}
-      dangerouslySetInnerHTML={{ __html: String(icon.options.html) }}
-    />
-  ),
+    eventHandlers: { click: (event: unknown) => void };
+  }) {
+    const ref = useRef<HTMLButtonElement>(null);
+    useLayoutEffect(() => {
+      const element = icon.createIcon();
+      ref.current?.append(element);
+      return () => element.remove();
+    }, [icon]);
+    return (
+      <button
+        ref={ref}
+        title={title}
+        onClick={(event) =>
+          eventHandlers.click({ originalEvent: event.nativeEvent })
+        }
+      />
+    );
+  },
 }));
 afterEach(() => {
   cleanup();
@@ -84,4 +95,111 @@ it("keeps a selected report separate from the map group", () => {
   expect(
     container.querySelector(".cp-community-map-group__count")?.textContent,
   ).toBe("2");
+});
+
+const avatar = "https://lh3.googleusercontent.com/avatar";
+const publicReport = (id = "a") => ({
+  ...report(id, 20),
+  captured_at: "2026-11-30T00:00:00Z",
+  display_name: "Alice",
+  show_reporter_profile: true,
+  reporter_avatar_url: avatar,
+});
+
+it("preserves the individual portrait across refresh, selection and value updates", () => {
+  const original = publicReport();
+  const onSelect = vi.fn();
+  const { container, rerender } = render(
+    <ReportMarkers reports={[original]} stacks={[]} onSelect={onSelect} />,
+  );
+  const image = container.querySelector("img")!;
+  expect(image.src).toBe(avatar);
+  const updated = { ...original, pm25: 55 };
+  rerender(
+    <ReportMarkers
+      reports={[updated]}
+      stacks={[]}
+      selectedId="a"
+      onSelect={onSelect}
+    />,
+  );
+  expect(container.querySelector("img")).toBe(image);
+  expect(container.querySelector(".is-selected")).toBeTruthy();
+  expect(
+    container.querySelector(".cp-community-marker__value")?.textContent,
+  ).toBe("55");
+  fireEvent.click(screen.getByRole("button"));
+  expect(onSelect).toHaveBeenCalledWith(updated);
+  rerender(<ReportMarkers reports={[{ ...updated }]} stacks={[]} />);
+  expect(container.querySelector("img")).toBe(image);
+});
+
+it("preserves stack portraits while values, counts and selection change", () => {
+  const rows = [
+    publicReport("a"),
+    { ...publicReport("b"), reporter_avatar_url: `${avatar}-b` },
+  ];
+  const stack = {
+    id: "stack",
+    lat: 13.8,
+    lon: 100.5,
+    pm25: 20,
+    report_ids: ["a", "b"],
+    reporter_groups: [["a"], ["b"]],
+    report_count: 2,
+    reporter_count: 2,
+  } as CommunityReportStack;
+  const { container, rerender } = render(
+    <ReportMarkers reports={rows} stacks={[stack]} />,
+  );
+  const images = [...container.querySelectorAll("img")];
+  expect(images).toHaveLength(2);
+  rerender(
+    <ReportMarkers
+      reports={rows.map((row) => ({ ...row }))}
+      stacks={[{ ...stack, pm25: 55, report_count: 3 }]}
+      selectedStackId="stack"
+    />,
+  );
+  expect([...container.querySelectorAll("img")]).toEqual(images);
+  expect(container.querySelector(".is-selected")).toBeTruthy();
+  expect(
+    container.querySelector(".cp-report-stack-marker__count")?.textContent,
+  ).toContain("3 รายงาน");
+  rerender(
+    <ReportMarkers
+      reports={rows.map((row) => ({ ...row, show_reporter_profile: false }))}
+      stacks={[stack]}
+    />,
+  );
+  expect(container.querySelector("img")).toBeNull();
+  expect(container.textContent).not.toContain("Alice");
+});
+
+it("uses a stable fallback for broken photos and retries only when the URL changes", () => {
+  const row = publicReport();
+  const { container, rerender } = render(
+    <ReportMarkers reports={[row]} stacks={[]} />,
+  );
+  fireEvent.error(container.querySelector("img")!);
+  expect(container.querySelector("img")).toBeNull();
+  expect(
+    container.querySelector(".cp-community-marker__portrait svg"),
+  ).toBeTruthy();
+  rerender(<ReportMarkers reports={[{ ...row }]} stacks={[]} />);
+  expect(container.querySelector("img")).toBeNull();
+  rerender(
+    <ReportMarkers
+      reports={[{ ...row, reporter_avatar_url: `${avatar}-new` }]}
+      stacks={[]}
+    />,
+  );
+  expect(container.querySelector("img")?.src).toBe(`${avatar}-new`);
+  rerender(
+    <ReportMarkers
+      reports={[{ ...row, show_reporter_profile: false }]}
+      stacks={[]}
+    />,
+  );
+  expect(container.querySelector("img")).toBeNull();
 });

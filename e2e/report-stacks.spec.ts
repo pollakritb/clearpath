@@ -40,7 +40,21 @@ test("stack fixture shows grouped reports and their individual details", async (
     .toBe(true);
   await expect(page.locator(".cp-marker--individual")).toHaveCount(1);
   await page.screenshot({ path: "test-results/demo-stack-map-mobile.png" });
+  const portrait = await marker
+    .locator(".cp-report-stack-marker__face img")
+    .first()
+    .elementHandle();
   await marker.click();
+  // Selection updates marker styling without discarding an already decoded photo.
+  await expect
+    .poll(() =>
+      portrait!.evaluate(
+        (image) =>
+          image.isConnected &&
+          image === document.querySelector(".cp-report-stack-marker__face img"),
+      ),
+    )
+    .toBe(true);
   const card = page.getByRole("region", {
     name: "รายงานค่าฝุ่นในบริเวณเดียวกัน",
   });
